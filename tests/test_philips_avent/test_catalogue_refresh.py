@@ -1,11 +1,13 @@
 """When the coordinator fetches the lullaby catalogue again.
 
-On a schedule, also behind a paused cloud poll; and again after a fetch that
-failed or listed nothing, backing off from CATALOGUE_RETRY to the schedule.
+On a schedule, also behind a paused cloud poll; sooner when the camera plays a
+track id the catalogue lacks; and again after a fetch that failed or listed
+nothing, backing off from CATALOGUE_RETRY to the schedule.
 """
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -18,6 +20,10 @@ pytestmark = pytest.mark.skipif(home_assistant_installed(), reason="uses a stand
 STATE = {"138": False, "207": 2345, "212": "eyJjbWQiOiJpcGNfbW90aW9uIn0="}
 PRESETS = [{"id": 2960760 + index, "name": f"Track {index}", "isPreset": True} for index in range(15)]
 EMPTY = {"limitNum": 17, "audioInfoVOList": []}
+
+
+def playing(track_id: int) -> dict:
+    return {**STATE, "248": json.dumps({"bizcode": "phi-no-bm", "id": track_id, "errcode": 0})}
 
 
 class FakeLan:
@@ -121,6 +127,46 @@ class TestBehindAPausedPoll:
         assert 777 in ids(coordinator)
 
 
+class TestUnknownTrackId:
+    def test_a_recording_made_in_the_app_shows_up_when_it_plays(self, make, version):
+        api = CatalogueApi(reply(), reply(777))
+        coordinator = make(api, version=version)
+        make.tick(coordinator)
+        coordinator.data = playing(777)
+        make.tick(coordinator, minutes=6)
+        assert api.catalogue_calls == 2
+        assert 777 in ids(coordinator)
+
+    def test_a_known_id_fetches_nothing_extra(self, make, version):
+        api = CatalogueApi(reply())
+        coordinator = make(api, version=version)
+        make.tick(coordinator)
+        coordinator.data = playing(2960765)
+        make.tick(coordinator, minutes=6)
+        assert api.catalogue_calls == 1
+
+    def test_an_unknown_id_waits_for_the_retry_interval(self, make, version):
+        api = CatalogueApi(reply(), reply(777))
+        coordinator = make(api, version=version)
+        make.tick(coordinator)
+        coordinator.data = playing(777)
+        make.tick(coordinator, minutes=1)
+        assert api.catalogue_calls == 1
+        make.tick(coordinator, minutes=4)
+        assert api.catalogue_calls == 2
+
+    def test_an_id_the_new_list_still_lacks_is_not_asked_for_again(self, make, version):
+        # A deleted recording can stay in DPS 248; one fetch for it is enough.
+        api = CatalogueApi(reply())
+        coordinator = make(api, version=version)
+        make.tick(coordinator)
+        coordinator.data = playing(999)
+        make.tick(coordinator, minutes=5)
+        make.tick(coordinator, minutes=5)
+        make.tick(coordinator, minutes=5)
+        assert api.catalogue_calls == 2
+
+
 class TestFailedFetch:
     @pytest.mark.parametrize(
         "error", [TimeoutError(), ValueError("HTML error page"), EMPTY], ids=["timeout", "html", "empty"]
@@ -193,3 +239,23 @@ class TestCallsPerHour:
         # At 0, 5, 15 and 35 minutes, then every 30.
         api = CatalogueApi(error)
         assert calls_per_hour(make, api, make(api, version=version)) == [4, 2]
+
+    def test_a_new_unknown_id_on_every_tick_is_fetched_once_per_retry_interval(self, make, version):
+        # The worst case: an id the catalogue lacks, a different one on every tick.
+        api = CatalogueApi(reply())
+        coordinator = make(api, version=version)
+        played = iter(range(900000, 901000))
+        counts = []
+        for _ in range(2):
+            before = api.catalogue_calls
+            for _ in range(120):
+                coordinator.data = playing(next(played))
+                make.tick(coordinator, minutes=0.5)
+            counts.append(api.catalogue_calls - before)
+        assert counts == [12, 12]
+
+    def test_unknown_ids_do_not_cut_the_wait_after_failures(self, make, version):
+        api = CatalogueApi(TimeoutError())
+        coordinator = make(api, version=version)
+        coordinator.data = playing(777)
+        assert calls_per_hour(make, api, coordinator) == [4, 2]

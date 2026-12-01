@@ -21,9 +21,11 @@ from .api import PhilipsAventAPI, TuyaAPIError
 from .const import (
     DPS_ALARM_RECORD,
     DPS_LULLABY_CONTROL,
+    DPS_LULLABY_CURRENT,
     DPS_LULLABY_STATE,
     DPS_SENSEIQ_STATUS,
     LULLABY_BIZ_CODE,
+    lullaby_report_id,
     mirror_dps_to_cloud,
 )
 from .events import LULLABY_SETTLE_SECONDS, lullaby_state_settled, poll_should_stay_fast
@@ -52,7 +54,8 @@ SLEEP_DAY_INTERVAL = timedelta(minutes=15)
 CATALOGUE_INTERVAL = timedelta(minutes=30)
 # After a fetch that failed or listed nothing, the next try waits this long,
 # doubling with each further one up to CATALOGUE_INTERVAL (5, 10, 20, then 30
-# minutes): after the first hour as often as the schedule alone.
+# minutes): after the first hour as often as the schedule alone. Also the
+# shortest gap between fetches for a track id the catalogue lacks.
 CATALOGUE_RETRY = timedelta(minutes=5)
 
 
@@ -119,6 +122,8 @@ class PhilipsAventCoordinator(DataUpdateCoordinator):
         self._catalogue_tried_at = None
         # Fetches in a row that failed or listed nothing.
         self._catalogue_failures = 0
+        # Track ids a catalogue fetched after they were reported still lacked.
+        self._catalogue_lacked: set[int] = set()
         self._cloud_poll_paused = False
         # Set while a live LAN session stands in for a failing cloud poll.
         self._cloud_failing = False
@@ -465,18 +470,29 @@ class PhilipsAventCoordinator(DataUpdateCoordinator):
             self.camera_name, date, self.sleep_day,
         )
 
+    def _unknown_track_id(self) -> int | None:
+        """The track id DPS 248 reports when the catalogue lacks it and was not fetched for it yet."""
+        track_id = lullaby_report_id((self.data or {}).get(DPS_LULLABY_CURRENT))
+        if track_id is None or track_id in self._catalogue_lacked:
+            return None
+        if any(track.id == track_id for track in self.catalogue or ()):
+            return None
+        return track_id
+
     def _catalogue_due(self, now) -> bool:
         """Whether the catalogue is fetched on this tick.
 
-        CATALOGUE_INTERVAL after a fetch that worked. After one that failed or
-        listed nothing, CATALOGUE_RETRY later, doubling with each further one up
-        to CATALOGUE_INTERVAL, so a refused call is not repeated on every tick.
+        CATALOGUE_INTERVAL after a fetch that worked, or sooner when the camera
+        reports a track id the catalogue lacks (a recording made in the app).
+        After one that failed or listed nothing, CATALOGUE_RETRY later, doubling
+        with each further one up to CATALOGUE_INTERVAL, so a refused call is not
+        repeated on every tick.
         """
         if self._catalogue_tried_at:
             wait = min(CATALOGUE_RETRY * 2 ** max(self._catalogue_failures - 1, 0), CATALOGUE_INTERVAL)
             if now - self._catalogue_tried_at < wait:
                 return False
-        if self._catalogue_failures:
+        if self._catalogue_failures or self._unknown_track_id() is not None:
             return True
         return self._catalogue_refreshed_at is None or now - self._catalogue_refreshed_at >= CATALOGUE_INTERVAL
 
@@ -501,6 +517,9 @@ class PhilipsAventCoordinator(DataUpdateCoordinator):
             self.catalogue = tracks
             self._catalogue_refreshed_at = now
             self._catalogue_failures = 0
+            # Still unknown after this fetch: a deleted recording or a stray id, not worth asking again.
+            if (track_id := self._unknown_track_id()) is not None:
+                self._catalogue_lacked.add(track_id)
         else:
             self._catalogue_failures += 1
         if force:
