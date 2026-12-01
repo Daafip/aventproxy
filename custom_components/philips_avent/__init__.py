@@ -10,7 +10,9 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.helpers.storage import Store
 
+from . import audio
 from .api import PhilipsAventAPI, TuyaAPIError
 from .const import (
     CONF_API_HOST,
@@ -56,6 +58,13 @@ PLATFORMS = [Platform.CAMERA, Platform.SENSOR, Platform.SWITCH, Platform.NUMBER,
 # aiohttp's default total timeout is five minutes: on a pooled connection, a
 # cloud that stops answering held a command that long before it failed.
 CLOUD_TIMEOUT = 30
+
+# Each camera's lullaby catalogue (audio.CatalogueStore), one file per entry.
+CATALOGUE_STORE_VERSION = 1
+
+
+def _catalogue_store(hass: HomeAssistant, entry_id: str) -> Store:
+    return Store(hass, CATALOGUE_STORE_VERSION, f"{DOMAIN}.lullaby_catalogue.{entry_id}")
 
 
 def _entry_api_host(entry: ConfigEntry) -> str:
@@ -289,6 +298,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             return ""
 
     previous = previous_lan_values(await hass.async_add_executor_job(_read_previous))
+    catalogues = audio.CatalogueStore(_catalogue_store(hass, entry.entry_id))
+    await catalogues.async_load()
 
     coordinators: dict = {}
     passwords: dict[str, str] = {}
@@ -332,7 +343,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             cam_name = cam.get("deviceName") or cam.get("name", cam_id)
             local_key = cam.get("localKey")
 
-            coordinator = PhilipsAventCoordinator(hass, api, cam_id, cam_name, local_key=local_key)
+            coordinator = PhilipsAventCoordinator(
+                hass, api, cam_id, cam_name, local_key=local_key, catalogue_store=catalogues
+            )
             try:
                 await coordinator.async_config_entry_first_refresh()
             except ConfigEntryNotReady as err:
@@ -405,7 +418,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Delete this entry's bridge config when the integration is removed.
+    """Delete this entry's bridge config and stored lullaby catalogues when the integration is removed.
 
     Without this the file survived the removal, and the add-on could pick it
     over the file of whatever entry the user created next (issue #52).
@@ -424,3 +437,4 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
     if await hass.async_add_executor_job(_unlink):
         _LOGGER.info("Removed bridge config %s", bridge_path)
+    await _catalogue_store(hass, entry.entry_id).async_remove()

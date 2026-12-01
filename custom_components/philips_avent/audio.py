@@ -79,6 +79,47 @@ def parse_catalogue(result: Any) -> list[Track]:
     return tracks
 
 
+class CatalogueStore:
+    """Each camera's catalogue for one config entry, kept on a Home Assistant Store.
+
+    Read at start, so a start whose catalogue call fails still plays the right
+    ids. Only each entry's id, audioCode, name and isPreset are written: the
+    cloud's reply also carries each file's url and encryption key, which stay
+    off the disk.
+    """
+
+    FIELDS = ("id", "audioCode", "name", "isPreset")
+
+    def __init__(self, store: Any) -> None:
+        self._store = store
+        self._cameras: dict[str, list[dict]] = {}
+
+    async def async_load(self) -> None:
+        data = await self._store.async_load()
+        cameras = data.get("cameras") if isinstance(data, dict) else None
+        self._cameras = {
+            cam_id: entries
+            for cam_id, entries in (cameras if isinstance(cameras, dict) else {}).items()
+            if isinstance(entries, list)
+        }
+
+    def catalogue(self, cam_id: str) -> list[Track] | None:
+        return parse_catalogue({"audioInfoVOList": self._cameras.get(cam_id)}) or None
+
+    async def async_save(self, cam_id: str, result: Any) -> None:
+        """Keep the catalogue reply `result` for `cam_id`, unless it is what is kept already."""
+        entries = result.get("audioInfoVOList") if isinstance(result, dict) else None
+        kept = [
+            {field: entry[field] for field in self.FIELDS if field in entry}
+            for entry in entries or []
+            if isinstance(entry, dict) and isinstance(entry.get("id"), int)
+        ]
+        if kept == self._cameras.get(cam_id):
+            return
+        self._cameras[cam_id] = kept
+        await self._store.async_save({"cameras": self._cameras})
+
+
 def custom_slots_left(result: Any) -> int:
     """How many more recordings the camera takes. limitNum counts the presets too."""
     tracks = parse_catalogue(result)

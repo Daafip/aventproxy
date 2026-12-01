@@ -79,6 +79,7 @@ class PhilipsAventCoordinator(DataUpdateCoordinator):
         camera_id: str,
         camera_name: str,
         local_key: str | None = None,
+        catalogue_store: audio.CatalogueStore | None = None,
     ):
         super().__init__(
             hass,
@@ -115,9 +116,13 @@ class PhilipsAventCoordinator(DataUpdateCoordinator):
         self.sleep_day: dict | None = None
         self._sleep_day_refreshed_at = None
         # This camera's lullabies with their ids, from the cloud; see audio.py.
-        # None until the first fetch succeeds, and the select falls back to
-        # the built-in id blocks meanwhile.
-        self.catalogue: list[audio.Track] | None = None
+        # At start the list stored by the last fetch that worked; without one,
+        # None until a fetch succeeds, and the select falls back to the
+        # built-in id blocks meanwhile.
+        self._catalogue_store = catalogue_store
+        self.catalogue: list[audio.Track] | None = (
+            catalogue_store.catalogue(camera_id) if catalogue_store else None
+        )
         self._catalogue_refreshed_at = None
         self._catalogue_tried_at = None
         # Fetches in a row that failed or listed nothing.
@@ -514,6 +519,8 @@ class PhilipsAventCoordinator(DataUpdateCoordinator):
             return
         tracks = audio.parse_catalogue(result)
         if tracks:
+            if self._catalogue_store:
+                await self._catalogue_store.async_save(self.camera_id, result)
             self.catalogue = tracks
             self._catalogue_refreshed_at = now
             self._catalogue_failures = 0

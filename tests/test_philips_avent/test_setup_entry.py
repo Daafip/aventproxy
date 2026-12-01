@@ -109,8 +109,9 @@ def setup(monkeypatch):
         class FakeCoordinator:
             started = []
 
-            def __init__(self, hass, api, cam_id, cam_name, **_):
+            def __init__(self, hass, api, cam_id, cam_name, **kwargs):
                 self.camera_id = cam_id
+                self.catalogue_store = kwargs.get("catalogue_store")
                 # What async_setup_entry sets from the bridge's paths.
                 self.camera_name, self.display_name, self.rtsp_path = cam_name, cam_name, None
                 # What the bridge config reads.
@@ -160,6 +161,20 @@ def test_the_cloud_session_gives_up_after_30_s(setup):
     ok, hass, _ = setup({})
     assert ok is True
     assert hass.data["philips_avent"]["entry1"]["session"].timeout.total == 30
+
+
+def test_the_stored_catalogues_reach_the_monitors_and_go_with_the_entry(setup):
+    files = sys.modules["homeassistant.helpers.storage"].Store.files
+    key = "philips_avent.lullaby_catalogue.entry1"
+    files[key] = {"cameras": {"cam1": [
+        {"id": 7, "audioCode": "GLOBAL_AUDIO_7", "name": "Rain Shower", "isPreset": True},
+    ]}}
+    _, hass, _ = setup({})
+    coordinators = hass.data["philips_avent"]["entry1"]["coordinators"]
+    assert [track.id for track in coordinators["cam1"].catalogue_store.catalogue("cam1")] == [7]
+    assert coordinators["cam2"].catalogue_store.catalogue("cam2") is None
+    asyncio.run(setup.module.async_remove_entry(hass, FakeEntry()))
+    assert key not in files
 
 
 class TestMonitorWithoutAccess:
