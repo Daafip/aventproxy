@@ -70,7 +70,7 @@ client.call_result("tuya.m.audio.by.code.get", "1.0", {"devId": cam_id, "code": 
 
 `limitNum` counts the 15 presets too, which leaves two custom recordings. Known
 preset blocks: 3542154-3542168 (SCD973), 12072916-12072930 (firmware 1.1.12),
-19204255 down to 19204241 (product `selj2idknqhjnids`, numbered backwards).
+19204255 down to 19204241 (an SCD953, numbered backwards).
 
 The app's "record your own lullaby" is a cloud upload, not a stream to the
 camera. From the panel (RN bundle `000000kt5n` 1.3.0) and the app's

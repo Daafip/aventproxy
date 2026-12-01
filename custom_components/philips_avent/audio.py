@@ -3,9 +3,10 @@
 A camera's lullabies, the 15 presets and up to two recordings of the parents'
 own, are entries under one content code that `tuya.m.audio.by.code.get` lists
 with their ids. The ids differ per unit: the SCD973 numbers its presets from
-3542154, a unit on firmware 1.1.12 from 12072916 (issue #91), and an SCD951 or
-SCD953 (product selj2idknqhjnids) uses 19204241-19204255, counting backwards.
-Reading the list is the only way to know them.
+3542154, a unit on firmware 1.1.12 from 12072916 (issue #91), an SCD953 uses
+19204241-19204255 and an SCD951 (product selj2idknqhjnids) 20030087-20030101,
+both counting backwards, and an SCD923 2960760-2960774. Reading the list is
+the only way to know them.
 
 A custom recording is a 16 kHz mono 16-bit WAV, wrapped in Tuya's encrypted
 audio container, PUT to a signed storage URL and then registered against the
