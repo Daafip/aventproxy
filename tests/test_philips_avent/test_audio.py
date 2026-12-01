@@ -27,7 +27,7 @@ from audio import (
     upload_recording,
     wav_from_pcm,
 )
-from const import LULLABY_BIZ_CODE, LULLABY_TRACKS
+from const import LULLABY_AUDIO_CODES, LULLABY_BIZ_CODE, LULLABY_TRACKS
 from Crypto.Cipher import AES
 from Crypto.Util.Padding import unpad
 
@@ -215,6 +215,27 @@ class TestTrackLabels:
         tracks = parse_catalogue(catalogue(presets=presets))
         assert track_options(tracks) == LULLABY_TRACKS
         assert sorted(track_labels(tracks).values()) == sorted(LULLABY_TRACKS)
+
+    def test_the_audio_code_table_matches_both_recorded_units(self):
+        def plain(name):
+            return name.replace("\N{RIGHT SINGLE QUOTATION MARK}", "'").casefold()
+
+        for entry in SCD951_PRESETS + SCD923_PRESETS:
+            assert plain(LULLABY_AUDIO_CODES[entry["audioCode"]]) == plain(entry["name"])
+        assert parse_catalogue(catalogue())[0].audio_code == "GLOBAL_AUDIO_21"
+
+    def test_a_renamed_catalogue_keeps_the_options(self):
+        # As a translated or reworded list would come: same codes, other names.
+        renamed = [{**entry, "name": f"Track {index}"} for index, entry in enumerate(SCD923_PRESETS)]
+        tracks = parse_catalogue(catalogue(presets=renamed))
+        assert track_options(tracks) == LULLABY_TRACKS
+        assert track_id_for("White Noise", tracks) == 2960769
+
+    def test_without_audio_codes_the_names_still_match(self):
+        bare = [{k: v for k, v in entry.items() if k != "audioCode"} for entry in SCD951_PRESETS]
+        tracks = parse_catalogue(catalogue(presets=bare))
+        assert track_options(tracks) == LULLABY_TRACKS
+        assert track_id_for("Mother's Shh", tracks) == 20030096
 
     def test_a_unit_counting_up_maps_each_id_to_its_track(self):
         tracks = parse_catalogue(catalogue(presets=SCD923_PRESETS))

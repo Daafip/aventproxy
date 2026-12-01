@@ -27,9 +27,9 @@ from Crypto.Cipher import AES
 from Crypto.Util.Padding import pad
 
 try:
-    from .const import LULLABY_BIZ_CODE, LULLABY_TRACKS
+    from .const import LULLABY_AUDIO_CODES, LULLABY_BIZ_CODE, LULLABY_TRACKS
 except ImportError:
-    from const import LULLABY_BIZ_CODE, LULLABY_TRACKS
+    from const import LULLABY_AUDIO_CODES, LULLABY_BIZ_CODE, LULLABY_TRACKS
 
 # What the app records: the panel calls startRecording(16000, 16, 1).
 SAMPLE_RATE = 16000
@@ -62,6 +62,7 @@ class Track:
     id: int
     name: str
     preset: bool
+    audio_code: str = ""
 
 
 def parse_catalogue(result: Any) -> list[Track]:
@@ -70,7 +71,11 @@ def parse_catalogue(result: Any) -> list[Track]:
     for entry in entries or []:
         audio_id = entry.get("id") if isinstance(entry, dict) else None
         if isinstance(audio_id, int):
-            tracks.append(Track(audio_id, str(entry.get("name") or audio_id), bool(entry.get("isPreset"))))
+            code = entry.get("audioCode")
+            tracks.append(Track(
+                audio_id, str(entry.get("name") or audio_id), bool(entry.get("isPreset")),
+                code if isinstance(code, str) else "",
+            ))
     return tracks
 
 
@@ -92,14 +97,17 @@ def track_labels(catalogue: list[Track]) -> dict[int, str]:
 
     Presets keep the names the select has always offered, so an automation
     picking "Brahms' Lullaby" still works although the cloud spells it with a
-    curly quote. A recording keeps its own name, with its id appended when that
-    name is already taken.
+    curly quote. They are matched on their audioCode, and on the name only
+    when the code is missing or unknown. A recording keeps its own name, with
+    its id appended when that name is already taken.
     """
     known = {_normalise(name): name for name in LULLABY_TRACKS}
     taken = set(LULLABY_TRACKS)
     labels: dict[int, str] = {}
     for track in catalogue:
-        label = known.get(_normalise(track.name)) if track.preset else None
+        label = None
+        if track.preset:
+            label = LULLABY_AUDIO_CODES.get(track.audio_code) or known.get(_normalise(track.name))
         if label is None:
             label = track.name if track.name not in taken else f"{track.name} ({track.id})"
         labels[track.id] = label

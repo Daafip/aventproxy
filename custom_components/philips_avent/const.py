@@ -146,6 +146,15 @@ TIMER_OPTIONS = {
 TIMER_SECONDS_TO_LABEL = {v: k for k, v in TIMER_OPTIONS.items()}
 
 LULLABY_TRACKS = [name for name, _ in LULLABY_CATALOGUE]
+# The cloud's catalogue (audio.py) gives each preset an audioCode, which was the
+# same on an SCD951 and an SCD923 whose ids differ (1 December 2026):
+# GLOBAL_AUDIO_21 for the first track down to GLOBAL_AUDIO_7 for the last.
+# Presets are matched on it before their name, in case a catalogue ever
+# renames or translates a track; api.py asks for en_US, and no other names
+# have been seen.
+LULLABY_AUDIO_CODES = {
+    f"GLOBAL_AUDIO_{21 - index}": name for index, (name, _) in enumerate(LULLABY_CATALOGUE)
+}
 
 CONF_SID = "sid"
 CONF_API_HOST = "api_host"
