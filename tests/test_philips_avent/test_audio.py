@@ -2,11 +2,13 @@
 
 import asyncio
 import io
+import os
 import shutil
 import struct
 import subprocess
 import wave
 
+import audio
 import pytest
 from audio import (
     CONTENT_TYPE,
@@ -308,6 +310,24 @@ class TestDelete:
         api = FakeAPI(catalogue((5, "Song"), (6, "Song")))
         with pytest.raises(RecordingError, match="id"):
             run(delete_recording(api, "cam", "Song"))
+
+
+class TestDecodeBounds:
+    def test_a_missing_binary_is_a_recording_error(self, tmp_path):
+        with pytest.raises(RecordingError, match="could not be started"):
+            run(decode_to_pcm(str(tmp_path / "no-ffmpeg"), str(tmp_path / "song.mp3"), 90))
+
+    def test_a_run_that_does_not_end_is_stopped(self, tmp_path, monkeypatch):
+        stuck = tmp_path / "ffmpeg"
+        pid_file = tmp_path / "pid"
+        stuck.write_text(f"#!/bin/sh\necho $$ > {pid_file}\nexec sleep 30\n")
+        stuck.chmod(0o755)
+        monkeypatch.setattr(audio, "DECODE_TIMEOUT_SECONDS", 0.5)
+        with pytest.raises(RecordingError, match="did not finish"):
+            run(decode_to_pcm(str(stuck), str(tmp_path / "song.mp3"), 90))
+        # Killed and reaped, not left running.
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(pid_file.read_text()), 0)
 
 
 FFMPEG = shutil.which("ffmpeg")

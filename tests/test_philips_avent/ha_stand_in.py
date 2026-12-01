@@ -143,7 +143,9 @@ def _stand_in_modules() -> dict[str, types.ModuleType]:
             CameraEntityCapabilities=dict,
         ),
         "homeassistant.components.ffmpeg": module(
-            "homeassistant.components.ffmpeg", async_get_image=_no_ffmpeg
+            "homeassistant.components.ffmpeg",
+            async_get_image=_no_ffmpeg,
+            get_ffmpeg_manager=lambda hass: types.SimpleNamespace(binary="ffmpeg"),
         ),
         "homeassistant.components.binary_sensor": module(
             "homeassistant.components.binary_sensor",

@@ -41,6 +41,10 @@ DEFAULT_MAX_SECONDS = 90
 DEFAULT_CUSTOM_LIMIT = 2
 # Android's MIME type for the recorder's .wav, which the app sends with the PUT.
 CONTENT_TYPE = "audio/x-wav"
+# Bound on one ffmpeg run, so a file that never ends (a pipe, a stalled network
+# share) cannot hold the action forever. Decoding 600 s of MP3 takes a few
+# seconds on one core (about 3 s on an Intel N150).
+DECODE_TIMEOUT_SECONDS = 60
 
 # FileEncryptionUtil, container version 1.
 _CONTAINER_VERSION = 1
@@ -170,14 +174,23 @@ def encrypt_recording(data: bytes, key: str, iv: bytes | None = None) -> bytes:
 
 async def decode_to_pcm(ffmpeg: str, path: str, max_seconds: int) -> bytes:
     """Any audio ffmpeg can read, as the recorder's raw samples, cut at max_seconds."""
-    proc = await asyncio.create_subprocess_exec(
-        ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error",
-        "-i", path, "-t", str(max_seconds), "-vn",
-        "-ac", str(CHANNELS), "-ar", str(SAMPLE_RATE), "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1",
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    pcm, err = await proc.communicate()
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error",
+            "-i", path, "-t", str(max_seconds), "-vn",
+            "-ac", str(CHANNELS), "-ar", str(SAMPLE_RATE), "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+    except OSError as error:
+        raise RecordingError(f"ffmpeg ({ffmpeg}) could not be started: {error}") from error
+    try:
+        async with asyncio.timeout(DECODE_TIMEOUT_SECONDS):
+            pcm, err = await proc.communicate()
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise RecordingError(f"ffmpeg did not finish reading {path} within {DECODE_TIMEOUT_SECONDS} s") from None
     if proc.returncode != 0:
         detail = err.decode(errors="replace").strip()[-300:]
         raise RecordingError(f"ffmpeg could not read {path}: {detail}")
