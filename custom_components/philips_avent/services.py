@@ -9,12 +9,12 @@ delete_lullaby frees the slot again.
 """
 from __future__ import annotations
 
-import shutil
 from datetime import date
 from pathlib import Path
 
 import aiohttp
 import voluptuous as vol
+from homeassistant.components.ffmpeg import get_ffmpeg_manager
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
@@ -121,13 +121,13 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             )
         if not await hass.async_add_executor_job(path.is_file):
             raise ServiceValidationError(f"{path} does not exist")
-        ffmpeg = shutil.which("ffmpeg")
-        if not ffmpeg:
-            raise HomeAssistantError("ffmpeg is needed to convert the file and was not found")
-
         name = call.data.get(ATTR_NAME) or path.stem
         try:
-            pcm = await audio.decode_to_pcm(ffmpeg, str(path), call.data[ATTR_MAX_DURATION])
+            # The binary Home Assistant's ffmpeg integration is configured with, which
+            # the manifest depends on; a missing one surfaces as a RecordingError.
+            pcm = await audio.decode_to_pcm(
+                get_ffmpeg_manager(hass).binary, str(path), call.data[ATTR_MAX_DURATION]
+            )
             audio_id = await audio.upload_recording(coordinator.api, coordinator.camera_id, pcm, name)
         except audio.RecordingError as err:
             raise HomeAssistantError(str(err)) from err

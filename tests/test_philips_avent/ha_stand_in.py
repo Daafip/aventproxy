@@ -12,12 +12,14 @@ is stubbed only when it is missing, as it is in CI.
 """
 from __future__ import annotations
 
+import copy
 import importlib
 import importlib.util
 import sys
 import types
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import ClassVar
 
 PKG_DIR = Path(__file__).parent.parent.parent / "custom_components" / "philips_avent"
 PKG = "philips_avent_stand_in"
@@ -75,6 +77,24 @@ class CoordinatorEntity:
         return self.coordinator.last_update_success
 
 
+class Store:
+    """Home Assistant's Store, in memory: `files` stands for .storage, one per load()."""
+
+    files: ClassVar[dict] = {}
+
+    def __init__(self, hass, version, key, **kwargs):
+        self.key = key
+
+    async def async_load(self):
+        return copy.deepcopy(self.files.get(self.key))
+
+    async def async_save(self, data):
+        self.files[self.key] = copy.deepcopy(data)
+
+    async def async_remove(self):
+        self.files.pop(self.key, None)
+
+
 class _Names:
     """Stands in for HA's enums and constant groups: any attribute is its own name."""
 
@@ -126,6 +146,9 @@ def _stand_in_modules() -> dict[str, types.ModuleType]:
             UpdateFailed=UpdateFailed,
             CoordinatorEntity=CoordinatorEntity,
         ),
+        "homeassistant.helpers.storage": module(
+            "homeassistant.helpers.storage", Store=type("Store", (Store,), {"files": {}})
+        ),
         "homeassistant.helpers.entity_platform": module("homeassistant.helpers.entity_platform", AddEntitiesCallback=object),
         "homeassistant.config_entries": module("homeassistant.config_entries", ConfigEntry=object),
         "homeassistant.const": module(
@@ -143,7 +166,9 @@ def _stand_in_modules() -> dict[str, types.ModuleType]:
             CameraEntityCapabilities=dict,
         ),
         "homeassistant.components.ffmpeg": module(
-            "homeassistant.components.ffmpeg", async_get_image=_no_ffmpeg
+            "homeassistant.components.ffmpeg",
+            async_get_image=_no_ffmpeg,
+            get_ffmpeg_manager=lambda hass: types.SimpleNamespace(binary="ffmpeg"),
         ),
         "homeassistant.components.binary_sensor": module(
             "homeassistant.components.binary_sensor",

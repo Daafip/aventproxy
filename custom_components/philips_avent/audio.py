@@ -3,9 +3,10 @@
 A camera's lullabies, the 15 presets and up to two recordings of the parents'
 own, are entries under one content code that `tuya.m.audio.by.code.get` lists
 with their ids. The ids differ per unit: the SCD973 numbers its presets from
-3542154, a unit on firmware 1.1.12 from 12072916 (issue #91), and an SCD951 or
-SCD953 (product selj2idknqhjnids) uses 19204241-19204255, counting backwards.
-Reading the list is the only way to know them.
+3542154, a unit on firmware 1.1.12 from 12072916 (issue #91), an SCD953 uses
+19204241-19204255 and an SCD951 (product selj2idknqhjnids) 20030087-20030101,
+both counting backwards, and an SCD923 2960760-2960774. Reading the list is
+the only way to know them.
 
 A custom recording is a 16 kHz mono 16-bit WAV, wrapped in Tuya's encrypted
 audio container, PUT to a signed storage URL and then registered against the
@@ -26,9 +27,9 @@ from Crypto.Cipher import AES
 from Crypto.Util.Padding import pad
 
 try:
-    from .const import LULLABY_BIZ_CODE, LULLABY_TRACKS
+    from .const import LULLABY_AUDIO_CODES, LULLABY_BIZ_CODE, LULLABY_TRACKS
 except ImportError:
-    from const import LULLABY_BIZ_CODE, LULLABY_TRACKS
+    from const import LULLABY_AUDIO_CODES, LULLABY_BIZ_CODE, LULLABY_TRACKS
 
 # What the app records: the panel calls startRecording(16000, 16, 1).
 SAMPLE_RATE = 16000
@@ -40,6 +41,10 @@ DEFAULT_MAX_SECONDS = 90
 DEFAULT_CUSTOM_LIMIT = 2
 # Android's MIME type for the recorder's .wav, which the app sends with the PUT.
 CONTENT_TYPE = "audio/x-wav"
+# Bound on one ffmpeg run, so a file that never ends (a pipe, a stalled network
+# share) cannot hold the action forever. Decoding 600 s of MP3 takes a few
+# seconds on one core (about 3 s on an Intel N150).
+DECODE_TIMEOUT_SECONDS = 60
 
 # FileEncryptionUtil, container version 1.
 _CONTAINER_VERSION = 1
@@ -57,6 +62,7 @@ class Track:
     id: int
     name: str
     preset: bool
+    audio_code: str = ""
 
 
 def parse_catalogue(result: Any) -> list[Track]:
@@ -65,8 +71,53 @@ def parse_catalogue(result: Any) -> list[Track]:
     for entry in entries or []:
         audio_id = entry.get("id") if isinstance(entry, dict) else None
         if isinstance(audio_id, int):
-            tracks.append(Track(audio_id, str(entry.get("name") or audio_id), bool(entry.get("isPreset"))))
+            code = entry.get("audioCode")
+            tracks.append(Track(
+                audio_id, str(entry.get("name") or audio_id), bool(entry.get("isPreset")),
+                code if isinstance(code, str) else "",
+            ))
     return tracks
+
+
+class CatalogueStore:
+    """Each camera's catalogue for one config entry, kept on a Home Assistant Store.
+
+    Read at start, so a start whose catalogue call fails still plays the right
+    ids. Only each entry's id, audioCode, name and isPreset are written: the
+    cloud's reply also carries each file's url and encryption key, which stay
+    off the disk.
+    """
+
+    FIELDS = ("id", "audioCode", "name", "isPreset")
+
+    def __init__(self, store: Any) -> None:
+        self._store = store
+        self._cameras: dict[str, list[dict]] = {}
+
+    async def async_load(self) -> None:
+        data = await self._store.async_load()
+        cameras = data.get("cameras") if isinstance(data, dict) else None
+        self._cameras = {
+            cam_id: entries
+            for cam_id, entries in (cameras if isinstance(cameras, dict) else {}).items()
+            if isinstance(entries, list)
+        }
+
+    def catalogue(self, cam_id: str) -> list[Track] | None:
+        return parse_catalogue({"audioInfoVOList": self._cameras.get(cam_id)}) or None
+
+    async def async_save(self, cam_id: str, result: Any) -> None:
+        """Keep the catalogue reply `result` for `cam_id`, unless it is what is kept already."""
+        entries = result.get("audioInfoVOList") if isinstance(result, dict) else None
+        kept = [
+            {field: entry[field] for field in self.FIELDS if field in entry}
+            for entry in entries or []
+            if isinstance(entry, dict) and isinstance(entry.get("id"), int)
+        ]
+        if kept == self._cameras.get(cam_id):
+            return
+        self._cameras[cam_id] = kept
+        await self._store.async_save({"cameras": self._cameras})
 
 
 def custom_slots_left(result: Any) -> int:
@@ -87,14 +138,17 @@ def track_labels(catalogue: list[Track]) -> dict[int, str]:
 
     Presets keep the names the select has always offered, so an automation
     picking "Brahms' Lullaby" still works although the cloud spells it with a
-    curly quote. A recording keeps its own name, with its id appended when that
-    name is already taken.
+    curly quote. They are matched on their audioCode, and on the name only
+    when the code is missing or unknown. A recording keeps its own name, with
+    its id appended when that name is already taken.
     """
     known = {_normalise(name): name for name in LULLABY_TRACKS}
     taken = set(LULLABY_TRACKS)
     labels: dict[int, str] = {}
     for track in catalogue:
-        label = known.get(_normalise(track.name)) if track.preset else None
+        label = None
+        if track.preset:
+            label = LULLABY_AUDIO_CODES.get(track.audio_code) or known.get(_normalise(track.name))
         if label is None:
             label = track.name if track.name not in taken else f"{track.name} ({track.id})"
         labels[track.id] = label
@@ -169,14 +223,23 @@ def encrypt_recording(data: bytes, key: str, iv: bytes | None = None) -> bytes:
 
 async def decode_to_pcm(ffmpeg: str, path: str, max_seconds: int) -> bytes:
     """Any audio ffmpeg can read, as the recorder's raw samples, cut at max_seconds."""
-    proc = await asyncio.create_subprocess_exec(
-        ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error",
-        "-i", path, "-t", str(max_seconds), "-vn",
-        "-ac", str(CHANNELS), "-ar", str(SAMPLE_RATE), "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1",
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    pcm, err = await proc.communicate()
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error",
+            "-i", path, "-t", str(max_seconds), "-vn",
+            "-ac", str(CHANNELS), "-ar", str(SAMPLE_RATE), "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+    except OSError as error:
+        raise RecordingError(f"ffmpeg ({ffmpeg}) could not be started: {error}") from error
+    try:
+        async with asyncio.timeout(DECODE_TIMEOUT_SECONDS):
+            pcm, err = await proc.communicate()
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise RecordingError(f"ffmpeg did not finish reading {path} within {DECODE_TIMEOUT_SECONDS} s") from None
     if proc.returncode != 0:
         detail = err.decode(errors="replace").strip()[-300:]
         raise RecordingError(f"ffmpeg could not read {path}: {detail}")

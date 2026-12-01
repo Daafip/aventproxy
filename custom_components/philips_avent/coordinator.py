@@ -21,9 +21,11 @@ from .api import PhilipsAventAPI, TuyaAPIError
 from .const import (
     DPS_ALARM_RECORD,
     DPS_LULLABY_CONTROL,
+    DPS_LULLABY_CURRENT,
     DPS_LULLABY_STATE,
     DPS_SENSEIQ_STATUS,
     LULLABY_BIZ_CODE,
+    lullaby_report_id,
     mirror_dps_to_cloud,
 )
 from .events import LULLABY_SETTLE_SECONDS, lullaby_state_settled, poll_should_stay_fast
@@ -50,6 +52,11 @@ SLEEP_DAY_INTERVAL = timedelta(minutes=15)
 # integration refreshes it straight after its own uploads; the interval is for
 # recordings made in the phone app.
 CATALOGUE_INTERVAL = timedelta(minutes=30)
+# After a fetch that failed or listed nothing, the next try waits this long,
+# doubling with each further one up to CATALOGUE_INTERVAL (5, 10, 20, then 30
+# minutes): after the first hour as often as the schedule alone. Also the
+# shortest gap between fetches for a track id the catalogue lacks.
+CATALOGUE_RETRY = timedelta(minutes=5)
 
 
 # What a cloud call can fail with, once Tuya errors are mapped to UpdateFailed or
@@ -72,6 +79,7 @@ class PhilipsAventCoordinator(DataUpdateCoordinator):
         camera_id: str,
         camera_name: str,
         local_key: str | None = None,
+        catalogue_store: audio.CatalogueStore | None = None,
     ):
         super().__init__(
             hass,
@@ -108,10 +116,19 @@ class PhilipsAventCoordinator(DataUpdateCoordinator):
         self.sleep_day: dict | None = None
         self._sleep_day_refreshed_at = None
         # This camera's lullabies with their ids, from the cloud; see audio.py.
-        # None until the first fetch succeeds, and the select falls back to
-        # the built-in id blocks meanwhile.
-        self.catalogue: list[audio.Track] | None = None
+        # At start the list stored by the last fetch that worked; without one,
+        # None until a fetch succeeds, and the select falls back to the
+        # built-in id blocks meanwhile.
+        self._catalogue_store = catalogue_store
+        self.catalogue: list[audio.Track] | None = (
+            catalogue_store.catalogue(camera_id) if catalogue_store else None
+        )
         self._catalogue_refreshed_at = None
+        self._catalogue_tried_at = None
+        # Fetches in a row that failed or listed nothing.
+        self._catalogue_failures = 0
+        # Track ids a catalogue fetched after they were reported still lacked.
+        self._catalogue_lacked: set[int] = set()
         self._cloud_poll_paused = False
         # Set while a live LAN session stands in for a failing cloud poll.
         self._cloud_failing = False
@@ -458,28 +475,60 @@ class PhilipsAventCoordinator(DataUpdateCoordinator):
             self.camera_name, date, self.sleep_day,
         )
 
+    def _unknown_track_id(self) -> int | None:
+        """The track id DPS 248 reports when the catalogue lacks it and was not fetched for it yet."""
+        track_id = lullaby_report_id((self.data or {}).get(DPS_LULLABY_CURRENT))
+        if track_id is None or track_id in self._catalogue_lacked:
+            return None
+        if any(track.id == track_id for track in self.catalogue or ()):
+            return None
+        return track_id
+
+    def _catalogue_due(self, now) -> bool:
+        """Whether the catalogue is fetched on this tick.
+
+        CATALOGUE_INTERVAL after a fetch that worked, or sooner when the camera
+        reports a track id the catalogue lacks (a recording made in the app).
+        After one that failed or listed nothing, CATALOGUE_RETRY later, doubling
+        with each further one up to CATALOGUE_INTERVAL, so a refused call is not
+        repeated on every tick.
+        """
+        if self._catalogue_tried_at:
+            wait = min(CATALOGUE_RETRY * 2 ** max(self._catalogue_failures - 1, 0), CATALOGUE_INTERVAL)
+            if now - self._catalogue_tried_at < wait:
+                return False
+        if self._catalogue_failures or self._unknown_track_id() is not None:
+            return True
+        return self._catalogue_refreshed_at is None or now - self._catalogue_refreshed_at >= CATALOGUE_INTERVAL
+
     async def refresh_catalogue(self, force: bool = False) -> None:
-        """Fetch the lullaby catalogue, at most once per CATALOGUE_INTERVAL.
+        """Fetch the lullaby catalogue when it is due (`_catalogue_due`), or now with `force`.
 
         A failure keeps the last list, so the select never loses its options to
         one refused call.
         """
         now = utcnow()
-        if (
-            not force
-            and self._catalogue_refreshed_at
-            and now - self._catalogue_refreshed_at < CATALOGUE_INTERVAL
-        ):
+        if not force and not self._catalogue_due(now):
             return
-        self._catalogue_refreshed_at = now
+        self._catalogue_tried_at = now
         try:
             result = await self.api.get_audio_catalogue(self.camera_id, LULLABY_BIZ_CODE)
-        except (TuyaAPIError, aiohttp.ClientError, TimeoutError) as err:
+        except (TuyaAPIError, aiohttp.ClientError, TimeoutError, ValueError) as err:
+            self._catalogue_failures += 1
             _LOGGER.debug("Lullaby catalogue fetch failed for %s: %s", self.camera_name, err)
             return
         tracks = audio.parse_catalogue(result)
         if tracks:
+            if self._catalogue_store:
+                await self._catalogue_store.async_save(self.camera_id, result)
             self.catalogue = tracks
+            self._catalogue_refreshed_at = now
+            self._catalogue_failures = 0
+            # Still unknown after this fetch: a deleted recording or a stray id, not worth asking again.
+            if (track_id := self._unknown_track_id()) is not None:
+                self._catalogue_lacked.add(track_id)
+        else:
+            self._catalogue_failures += 1
         if force:
             self.async_update_listeners()
 
@@ -576,6 +625,11 @@ class PhilipsAventCoordinator(DataUpdateCoordinator):
                 self._cover_cloud_failure(err)
             if DPS_SENSEIQ_STATUS in self.data:
                 await self._refresh_sleep_day()
+            # The catalogue is cloud-only too. Without this it was not fetched
+            # while the session held: a first fetch that failed left the select
+            # on the built-in id blocks, and a recording made in the app stayed
+            # out of the recording select.
+            await self.refresh_catalogue()
             return self.data
         self._note_cloud_poll(paused=False)
 
