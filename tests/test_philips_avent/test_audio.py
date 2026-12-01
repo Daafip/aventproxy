@@ -51,12 +51,52 @@ def decrypt_like_the_app(blob: bytes, key: str) -> bytes:
     return out
 
 
-def catalogue(*custom: tuple[int, str], limit: int | None = 17) -> dict:
-    """A reply of tuya.m.audio.by.code.get as an SCD951 gave it: ids counting down."""
-    entries = [
-        {"id": 19204255 - index, "name": name.replace("'", "\N{RIGHT SINGLE QUOTATION MARK}"), "isPreset": True}
-        for index, name in enumerate(LULLABY_TRACKS)
-    ]
+# tuya.m.audio.by.code.get as two units answered it on 1 December 2026, cut to the
+# fields used here: each entry also carries its file's url and encryption key.
+# Same names and audioCode on both, ids of their own: the SCD951
+# (selj2idknqhjnids) counts down from the first track, the SCD923
+# (kzm54lhabeeucq5a) up. The cloud spells two names unlike the select: a
+# curly quote in Brahms' Lullaby and Mother's Shh, and "shh" in lower case.
+QUOTE = "\N{RIGHT SINGLE QUOTATION MARK}"
+SCD951_PRESETS = [
+    {"id": 20030101, "name": "Baa Baa Black Sheep", "audioCode": "GLOBAL_AUDIO_21", "isPreset": True},
+    {"id": 20030100, "name": f"Brahms{QUOTE} Lullaby", "audioCode": "GLOBAL_AUDIO_20", "isPreset": True},
+    {"id": 20030099, "name": "Rock-a-Bye Baby", "audioCode": "GLOBAL_AUDIO_19", "isPreset": True},
+    {"id": 20030098, "name": "Golden Slumbers", "audioCode": "GLOBAL_AUDIO_18", "isPreset": True},
+    {"id": 20030097, "name": "Hush Little Baby", "audioCode": "GLOBAL_AUDIO_17", "isPreset": True},
+    {"id": 20030096, "name": f"Mother{QUOTE}s shh", "audioCode": "GLOBAL_AUDIO_16", "isPreset": True},
+    {"id": 20030095, "name": "Calming River", "audioCode": "GLOBAL_AUDIO_15", "isPreset": True},
+    {"id": 20030094, "name": "Heartbeat", "audioCode": "GLOBAL_AUDIO_14", "isPreset": True},
+    {"id": 20030093, "name": "Vacuum Cleaner", "audioCode": "GLOBAL_AUDIO_13", "isPreset": True},
+    {"id": 20030092, "name": "White Noise", "audioCode": "GLOBAL_AUDIO_12", "isPreset": True},
+    {"id": 20030091, "name": "Garden Bird Song", "audioCode": "GLOBAL_AUDIO_11", "isPreset": True},
+    {"id": 20030090, "name": "Valley Wind", "audioCode": "GLOBAL_AUDIO_10", "isPreset": True},
+    {"id": 20030089, "name": "Ocean Shore", "audioCode": "GLOBAL_AUDIO_9", "isPreset": True},
+    {"id": 20030088, "name": "Night-time Nature", "audioCode": "GLOBAL_AUDIO_8", "isPreset": True},
+    {"id": 20030087, "name": "Rain Shower", "audioCode": "GLOBAL_AUDIO_7", "isPreset": True},
+]
+SCD923_PRESETS = [
+    {"id": 2960760, "name": "Baa Baa Black Sheep", "audioCode": "GLOBAL_AUDIO_21", "isPreset": True},
+    {"id": 2960761, "name": f"Brahms{QUOTE} Lullaby", "audioCode": "GLOBAL_AUDIO_20", "isPreset": True},
+    {"id": 2960762, "name": "Rock-a-Bye Baby", "audioCode": "GLOBAL_AUDIO_19", "isPreset": True},
+    {"id": 2960763, "name": "Golden Slumbers", "audioCode": "GLOBAL_AUDIO_18", "isPreset": True},
+    {"id": 2960764, "name": "Hush Little Baby", "audioCode": "GLOBAL_AUDIO_17", "isPreset": True},
+    {"id": 2960765, "name": f"Mother{QUOTE}s shh", "audioCode": "GLOBAL_AUDIO_16", "isPreset": True},
+    {"id": 2960766, "name": "Calming River", "audioCode": "GLOBAL_AUDIO_15", "isPreset": True},
+    {"id": 2960767, "name": "Heartbeat", "audioCode": "GLOBAL_AUDIO_14", "isPreset": True},
+    {"id": 2960768, "name": "Vacuum Cleaner", "audioCode": "GLOBAL_AUDIO_13", "isPreset": True},
+    {"id": 2960769, "name": "White Noise", "audioCode": "GLOBAL_AUDIO_12", "isPreset": True},
+    {"id": 2960770, "name": "Garden Bird Song", "audioCode": "GLOBAL_AUDIO_11", "isPreset": True},
+    {"id": 2960771, "name": "Valley Wind", "audioCode": "GLOBAL_AUDIO_10", "isPreset": True},
+    {"id": 2960772, "name": "Ocean Shore", "audioCode": "GLOBAL_AUDIO_9", "isPreset": True},
+    {"id": 2960773, "name": "Night-time Nature", "audioCode": "GLOBAL_AUDIO_8", "isPreset": True},
+    {"id": 2960774, "name": "Rain Shower", "audioCode": "GLOBAL_AUDIO_7", "isPreset": True},
+]
+
+
+def catalogue(*custom: tuple[int, str], limit: int | None = 17, presets: list[dict] = SCD951_PRESETS) -> dict:
+    """A recorded catalogue reply, with `custom` recordings added."""
+    entries = [dict(entry) for entry in presets]
     entries += [{"id": audio_id, "name": name, "isPreset": False} for audio_id, name in custom]
     result = {"audioInfoVOList": entries}
     if limit is not None:
@@ -163,9 +203,23 @@ class TestCatalogue:
 class TestTrackLabels:
     def test_presets_keep_the_names_the_select_always_had(self):
         labels = track_labels(parse_catalogue(catalogue()))
-        assert labels[19204255] == "Baa Baa Black Sheep"
-        assert labels[19204254] == "Brahms' Lullaby"
-        assert labels[19204241] == "Rain Shower"
+        assert labels[20030101] == "Baa Baa Black Sheep"
+        assert labels[20030100] == "Brahms' Lullaby"
+        assert labels[20030096] == "Mother's Shh"
+        assert labels[20030087] == "Rain Shower"
+
+    @pytest.mark.parametrize("presets", [SCD951_PRESETS, SCD923_PRESETS], ids=["SCD951-down", "SCD923-up"])
+    def test_both_recorded_units_give_the_select_its_own_options(self, presets):
+        tracks = parse_catalogue(catalogue(presets=presets))
+        assert track_options(tracks) == LULLABY_TRACKS
+        assert sorted(track_labels(tracks).values()) == sorted(LULLABY_TRACKS)
+
+    def test_a_unit_counting_up_maps_each_id_to_its_track(self):
+        tracks = parse_catalogue(catalogue(presets=SCD923_PRESETS))
+        assert track_id_for("Baa Baa Black Sheep", tracks) == 2960760
+        assert track_id_for("Mother's Shh", tracks) == 2960765
+        assert track_id_for("White Noise", tracks) == 2960769
+        assert track_id_for("Rain Shower", tracks) == 2960774
 
     def test_lullaby_options_are_the_presets_alone(self):
         assert track_options(parse_catalogue(catalogue((5, "Mum singing")))) == LULLABY_TRACKS
@@ -185,7 +239,7 @@ class TestTrackLabels:
 
     def test_option_resolves_to_this_cameras_id(self):
         tracks = parse_catalogue(catalogue((5, "Mum singing")))
-        assert track_id_for("Brahms' Lullaby", tracks) == 19204254
+        assert track_id_for("Brahms' Lullaby", tracks) == 20030100
         assert track_id_for("Mum singing", tracks) == 5
         assert track_id_for("Mum singing", None) is None
 
